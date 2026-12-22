@@ -1,0 +1,812 @@
+package com.huealarmsync.app
+
+import android.annotation.SuppressLint
+import android.app.TimePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+
+    private var refreshTick by mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    HueAlarmScreen(refreshTick = refreshTick)
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshTick++
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun HueAlarmScreen(refreshTick: Int) {
+    val context = LocalContext.current
+    val prefs = remember { Prefs(context) }
+    val scope = rememberCoroutineScope()
+
+    var syncEnabled by remember { mutableStateOf(prefs.syncEnabled) }
+    var liveAlarmSyncEnabled by remember { mutableStateOf(prefs.liveAlarmSyncEnabled) }
+    var dailySyncEnabled by remember { mutableStateOf(prefs.dailySyncEnabled) }
+    var dailySyncHour by remember { mutableIntStateOf(prefs.dailySyncHour) }
+    var dailySyncMinute by remember { mutableIntStateOf(prefs.dailySyncMinute) }
+
+    var startOffsetText by remember { mutableStateOf(prefs.startOffsetMinutes.toString()) }
+    var durationText by remember { mutableStateOf(prefs.durationMinutes.toString()) }
+    var activeDays by remember { mutableStateOf(prefs.activeDays) }
+
+    var bridgeIp by remember { mutableStateOf(prefs.bridgeIp) }
+    var pinnedCertSha256 by remember { mutableStateOf(prefs.bridgeCertSha256) }
+    var isPaired by remember { mutableStateOf(prefs.isPaired) }
+
+    var groups by remember { mutableStateOf<List<HueGroup>>(emptyList()) }
+    var selectedGroupId by remember { mutableStateOf(prefs.selectedGroupId) }
+    var selectedGroupName by remember { mutableStateOf(prefs.selectedGroupName) }
+    var roomMenuExpanded by remember { mutableStateOf(false) }
+
+    var scenes by remember { mutableStateOf<List<HueScene>>(listOf(HueClient.builtInSunriseOption())) }
+    var selectedSceneId by remember { mutableStateOf(prefs.selectedSceneId) }
+    var selectedSceneName by remember { mutableStateOf(prefs.selectedSceneName) }
+    var sceneMenuExpanded by remember { mutableStateOf(false) }
+
+    var feedback by remember { mutableStateOf("") }
+    var isBusy by remember { mutableStateOf(false) }
+
+    var nextAlarmMs by remember { mutableStateOf<Long?>(null) }
+    var exactAlarmGranted by remember { mutableStateOf(true) }
+    var ignoringBatteryOpt by remember { mutableStateOf(true) }
+    var lastStatus by remember { mutableStateOf(prefs.lastStatus) }
+    var lastSyncTs by remember { mutableLongStateOf(prefs.lastSyncTimestampMs) }
+
+    val dateTimeFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a") }
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a") }
+    val zone = remember { ZoneId.systemDefault() }
+
+    fun refreshSystemState() {
+        nextAlarmMs = AlarmScheduler.getNextSystemAlarmTimeMs(context)
+        exactAlarmGranted = AlarmScheduler.canScheduleExactAlarms(context)
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        ignoringBatteryOpt = pm.isIgnoringBatteryOptimizations(context.packageName)
+        lastStatus = prefs.lastStatus
+        lastSyncTs = prefs.lastSyncTimestampMs
+    }
+
+    fun applyTimingAndReschedule(source: String) {
+        AlarmScheduler.rescheduleAll(context, source = source)
+        refreshSystemState()
+    }
+
+    fun loadScenes(groupId: String, autoSelectDefault: Boolean) {
+        if (!prefs.isPaired) return
+        scope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) {
+                HueClient.fetchScenesForGroup(
+                    bridgeIp = prefs.bridgeIp,
+                    appKey = prefs.bridgeAppKey,
+                    pinnedCertSha256 = prefs.bridgeCertSha256,
+                    groupId = groupId
+                )
+            }
+            isBusy = false
+            when (result) {
+                is HueResult.Success -> {
+                    scenes = result.data
+                    val stillValid = result.data.firstOrNull { it.id == selectedSceneId }
+                    if (autoSelectDefault || stillValid == null) {
+                        val bridgeSunrise = result.data.firstOrNull {
+                            !it.isBuiltIn && it.name.equals("Sunrise", ignoreCase = true)
+                        }
+                        val chosen = bridgeSunrise ?: HueClient.builtInSunriseOption()
+                        selectedSceneId = chosen.id
+                        selectedSceneName = chosen.name
+                        prefs.selectedSceneId = chosen.id
+                        prefs.selectedSceneName = chosen.name
+                        prefs.selectedSceneIsSmart = chosen.isSmartScene
+                    }
+                    feedback = "Loaded ${result.data.size - 1} CLIP v2 scenes + built-in fade."
+                }
+                is HueResult.Error -> {
+                    scenes = listOf(HueClient.builtInSunriseOption())
+                    feedback = result.message
+                }
+            }
+        }
+    }
+
+    fun loadRoomsAndScenes() {
+        if (!prefs.isPaired) return
+        scope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) {
+                HueClient.fetchGroups(
+                    bridgeIp = prefs.bridgeIp,
+                    appKey = prefs.bridgeAppKey,
+                    pinnedCertSha256 = prefs.bridgeCertSha256
+                )
+            }
+            isBusy = false
+            when (result) {
+                is HueResult.Success -> {
+                    groups = result.data
+                    val currentMatch = result.data.firstOrNull { it.id == selectedGroupId }
+                    if (currentMatch == null && result.data.isNotEmpty()) {
+                        val defaultRoom = result.data.firstOrNull { it.type == "Room" } ?: result.data.first()
+                        selectedGroupId = defaultRoom.id
+                        selectedGroupName = defaultRoom.name
+                        prefs.selectedGroupId = defaultRoom.id
+                        prefs.selectedGroupName = defaultRoom.name
+                        prefs.selectedGroupedLightId = defaultRoom.groupedLightId ?: ""
+                        applyTimingAndReschedule("Room selected")
+                    } else if (currentMatch != null) {
+                        prefs.selectedGroupedLightId = currentMatch.groupedLightId ?: ""
+                    }
+                    if (selectedGroupId.isNotBlank()) {
+                        loadScenes(selectedGroupId, autoSelectDefault = true)
+                    } else {
+                        feedback = "Loaded ${result.data.size} rooms/zones from bridge."
+                    }
+                }
+                is HueResult.Error -> {
+                    feedback = result.message
+                }
+            }
+            refreshSystemState()
+        }
+    }
+
+    LaunchedEffect(refreshTick) {
+        refreshSystemState()
+        if (prefs.isPaired && groups.isEmpty()) {
+            loadRoomsAndScenes()
+        }
+    }
+
+    val isDailyOnly = dailySyncEnabled && !liveAlarmSyncEnabled
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = "HueAlarmSync",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        // Master Enable + Sync Now Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Enable Sunrise Sync", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = if (syncEnabled) "Active" else "Paused",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = syncEnabled,
+                        onCheckedChange = { enabled ->
+                            syncEnabled = enabled
+                            prefs.syncEnabled = enabled
+                            applyTimingAndReschedule("Toggle")
+                        }
+                    )
+                }
+
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { applyTimingAndReschedule("Manual sync") }
+                ) {
+                    Text("Sync Now")
+                }
+            }
+        }
+
+        // Tracked Alarm Info Box
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Tracked Alarm Info", style = MaterialTheme.typography.titleMedium)
+
+                val alarmTime = nextAlarmMs
+                if (alarmTime == null) {
+                    Text("Next alarm: None scheduled", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    val alarmZoned = Instant.ofEpochMilli(alarmTime).atZone(zone)
+                    val alarmText = alarmZoned.format(dateTimeFormatter)
+                    val dayName = alarmZoned.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+                    val isActiveDay = alarmZoned.dayOfWeek.value in activeDays
+                    val offsetMin = prefs.startOffsetMinutes
+                    val triggerMs = alarmTime - offsetMin * 60_000L
+                    val triggerText = Instant.ofEpochMilli(triggerMs).atZone(zone).format(dateTimeFormatter)
+
+                    Text("Next alarm: $alarmText", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = if (isActiveDay) {
+                            "Day check: Active ($dayName)"
+                        } else {
+                            "Day check: Skipped ($dayName is unchecked)"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isActiveDay) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                    Text(
+                        text = when {
+                            !isActiveDay -> "Trigger time: Skipped"
+                            triggerMs <= System.currentTimeMillis() -> "Trigger time: Immediate (< $offsetMin min away)"
+                            else -> "Trigger time: $triggerText (−$offsetMin min)"
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                Text(
+                    text = "Sequence: $selectedSceneName (${prefs.durationMinutes} min)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                val syncTimeText = if (lastSyncTs > 0L) {
+                    Instant.ofEpochMilli(lastSyncTs).atZone(zone).format(dateTimeFormatter)
+                } else {
+                    "Never"
+                }
+                Text(
+                    text = "Last sync: $syncTimeText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Status: $lastStatus",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (prefs.hasTriggeredToday()) {
+                    Text(
+                        text = "Already triggered for today's first alarm.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Trigger Methods & Active Days Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Sync Triggers & Days", style = MaterialTheme.typography.titleMedium)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = liveAlarmSyncEnabled,
+                        onCheckedChange = { checked ->
+                            liveAlarmSyncEnabled = checked
+                            prefs.liveAlarmSyncEnabled = checked
+                            applyTimingAndReschedule("Trigger settings")
+                        }
+                    )
+                    Text(
+                        text = "Live alarm-change sync (NEXT_ALARM_CLOCK_CHANGED)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = dailySyncEnabled,
+                            onCheckedChange = { checked ->
+                                dailySyncEnabled = checked
+                                prefs.dailySyncEnabled = checked
+                                applyTimingAndReschedule("Trigger settings")
+                            }
+                        )
+                        Text(
+                            text = "Daily scheduled sync",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    OutlinedButton(
+                        enabled = dailySyncEnabled,
+                        onClick = {
+                            TimePickerDialog(
+                                context,
+                                { _, hour, minute ->
+                                    dailySyncHour = hour
+                                    dailySyncMinute = minute
+                                    prefs.dailySyncHour = hour
+                                    prefs.dailySyncMinute = minute
+                                    applyTimingAndReschedule("Daily time updated")
+                                },
+                                dailySyncHour,
+                                dailySyncMinute,
+                                false
+                            ).show()
+                        }
+                    ) {
+                        Text(LocalTime.of(dailySyncHour, dailySyncMinute).format(timeFormatter))
+                    }
+                }
+
+                Text("Active Days (defaults to Mon–Fri)", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DayOfWeek.entries.forEach { day ->
+                        val isSelected = day.value in activeDays
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                val updated = activeDays.toMutableSet()
+                                if (isSelected) updated.remove(day.value) else updated.add(day.value)
+                                activeDays = updated
+                                prefs.activeDays = updated
+                                applyTimingAndReschedule("Active days")
+                            },
+                            label = {
+                                Text(day.getDisplayName(TextStyle.SHORT, Locale.getDefault()))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sequence Timing Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Sequence Timing", style = MaterialTheme.typography.titleMedium)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = startOffsetText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() }
+                            startOffsetText = filtered
+                            filtered.toIntOrNull()?.let { mins ->
+                                prefs.startOffsetMinutes = mins
+                                applyTimingAndReschedule("Offset updated")
+                            }
+                        },
+                        label = { Text("Start before alarm (min)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    OutlinedTextField(
+                        value = durationText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() }
+                            durationText = filtered
+                            filtered.toIntOrNull()?.let { mins ->
+                                prefs.durationMinutes = mins
+                                applyTimingAndReschedule("Duration updated")
+                            }
+                        },
+                        label = { Text("Duration (min)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                val peakDelta = prefs.durationMinutes - prefs.startOffsetMinutes
+                Text(
+                    text = when {
+                        peakDelta > 0 -> "Reaches full brightness $peakDelta min after alarm rings."
+                        peakDelta == 0 -> "Reaches full brightness right when the alarm rings."
+                        else -> "Reaches full brightness ${-peakDelta} min before the alarm rings."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Hue Bridge Pro Pairing, Cert Pin, Room & Scene Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Hue Bridge Pro (HTTPS · CLIP v2)", style = MaterialTheme.typography.titleMedium)
+
+                OutlinedTextField(
+                    value = bridgeIp,
+                    onValueChange = {
+                        bridgeIp = it
+                        prefs.bridgeIp = it
+                    },
+                    label = { Text("Bridge IP (e.g. 192.168.1.50)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        enabled = !isBusy && bridgeIp.isNotBlank(),
+                        onClick = {
+                            prefs.bridgeIp = bridgeIp
+                            scope.launch {
+                                isBusy = true
+                                feedback = "Pairing via HTTPS & pinning bridge certificate…"
+                                val result = withContext(Dispatchers.IO) {
+                                    HueClient.pair(prefs.bridgeIp)
+                                }
+                                isBusy = false
+                                when (result) {
+                                    is HueResult.Success -> {
+                                        prefs.bridgeAppKey = result.data.appKey
+                                        prefs.bridgeCertSha256 = result.data.certSha256
+                                        pinnedCertSha256 = result.data.certSha256
+                                        isPaired = true
+                                        feedback = "Paired & certificate pinned! Loading rooms and scenes…"
+                                        loadRoomsAndScenes()
+                                    }
+                                    is HueResult.Error -> {
+                                        feedback = result.message
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isPaired) "Re-pair Bridge" else "Pair with Bridge")
+                    }
+
+                    OutlinedButton(
+                        enabled = !isBusy && isPaired,
+                        onClick = { loadRoomsAndScenes() }
+                    ) {
+                        Text("Load Rooms")
+                    }
+                }
+
+                if (pinnedCertSha256.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Pinned TLS Certificate (SHA-256):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = pinnedCertSha256,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        TextButton(
+                            onClick = {
+                                prefs.clearPairing()
+                                isPaired = false
+                                pinnedCertSha256 = ""
+                                groups = emptyList()
+                                selectedGroupId = ""
+                                selectedGroupName = ""
+                                scenes = listOf(HueClient.builtInSunriseOption())
+                                selectedSceneId = HueClient.BUILTIN_SUNRISE_ID
+                                selectedSceneName = HueClient.BUILTIN_SUNRISE_NAME
+                                feedback = "Pin & pairing cleared. Press link button on bridge and tap Pair."
+                                applyTimingAndReschedule("Reset pin")
+                            }
+                        ) {
+                            Text("Re-pair / Reset Pin")
+                        }
+                    }
+                }
+
+                if (isPaired) {
+                    ExposedDropdownMenuBox(
+                        expanded = roomMenuExpanded,
+                        onExpandedChange = { roomMenuExpanded = !roomMenuExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = if (selectedGroupName.isBlank()) "Select a room…" else selectedGroupName,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Bedroom / Group") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = roomMenuExpanded)
+                            },
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = roomMenuExpanded,
+                            onDismissRequest = { roomMenuExpanded = false }
+                        ) {
+                            groups.forEach { group ->
+                                DropdownMenuItem(
+                                    text = { Text("${group.name} (${group.type})") },
+                                    onClick = {
+                                        selectedGroupId = group.id
+                                        selectedGroupName = group.name
+                                        prefs.selectedGroupId = group.id
+                                        prefs.selectedGroupName = group.name
+                                        prefs.selectedGroupedLightId = group.groupedLightId ?: ""
+                                        roomMenuExpanded = false
+                                        loadScenes(group.id, autoSelectDefault = true)
+                                        applyTimingAndReschedule("Room changed")
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    ExposedDropdownMenuBox(
+                        expanded = sceneMenuExpanded,
+                        onExpandedChange = { sceneMenuExpanded = !sceneMenuExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedSceneName,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Sequence / Scene") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = sceneMenuExpanded)
+                            },
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = sceneMenuExpanded,
+                            onDismissRequest = { sceneMenuExpanded = false }
+                        ) {
+                            scenes.forEach { scene ->
+                                val suffix = when {
+                                    scene.isBuiltIn -> ""
+                                    scene.isSmartScene -> " (Smart scene)"
+                                    else -> " (Bridge scene)"
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("${scene.name}$suffix") },
+                                    onClick = {
+                                        selectedSceneId = scene.id
+                                        selectedSceneName = scene.name
+                                        prefs.selectedSceneId = scene.id
+                                        prefs.selectedSceneName = scene.name
+                                        prefs.selectedSceneIsSmart = scene.isSmartScene
+                                        sceneMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (feedback.isNotBlank()) {
+                    Text(
+                        text = feedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Button(
+                    enabled = isPaired && selectedGroupId.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        feedback = "Running 10-second test: $selectedSceneName on $selectedGroupName…"
+                        SunriseService.start(
+                            context = context,
+                            durationMs = AlarmScheduler.TEST_DURATION_MS,
+                            markTriggeredToday = false,
+                            isTest = true
+                        )
+                    }
+                ) {
+                    Text("Test Sunrise (10s)")
+                }
+            }
+        }
+
+        // Permissions & Conditional Battery Optimization Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Reliability Settings", style = MaterialTheme.typography.titleMedium)
+
+                if (!exactAlarmGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Text(
+                        text = "Exact alarm permission is disabled. Sunrise timing will not trigger reliably until granted.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(onClick = { openExactAlarmSettings(context) }) {
+                        Text("Allow Exact Alarms")
+                    }
+                } else {
+                    Text(
+                        text = "Exact alarms: Allowed",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                // Battery optimization is only required when live alarm-change sync is active.
+                if (liveAlarmSyncEnabled) {
+                    if (!ignoringBatteryOpt) {
+                        Text(
+                            text = "Battery optimization is active. Set HueAlarmSync to Unrestricted (and add it to \"Never sleeping apps\" on Samsung phones) so live alarm-change sync stays responsive.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedButton(onClick = { openBatterySettings(context) }) {
+                            Text("Disable Battery Optimization")
+                        }
+                    } else {
+                        Text(
+                            text = "Battery optimization: Unrestricted",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                } else if (isDailyOnly) {
+                    Text(
+                        text = "Daily-sync-only mode active: Unrestricted battery optimization is not required.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+private fun openExactAlarmSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        context.startActivity(intent)
+    }
+}
+
+@SuppressLint("BatteryLife")
+private fun openBatterySettings(context: Context) {
+    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = Uri.parse("package:${context.packageName}")
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
