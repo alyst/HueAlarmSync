@@ -69,7 +69,7 @@ object HueClient {
      * Captures the leaf certificate's SHA-256 fingerprint using a one-shot TOFU trust manager
      * that is discarded immediately after this call returns.
      *
-     * POST https://<bridgeIp>/api  body: {"devicetype":"hue_alarm_sync#android","generateclientkey":false}
+     * POST https://<bridgeIp>/api  body: {"devicetype":"hue_alarm_sync#android"}
      */
     fun pair(bridgeIp: String): HueResult<HuePairingData> {
         val cleanIp = normalizeIp(bridgeIp)
@@ -95,7 +95,6 @@ object HueClient {
 
         val body = JSONObject()
             .put("devicetype", DEVICE_TYPE)
-            .put("generateclientkey", false)
             .toString()
 
         val httpResult = executeHttps(
