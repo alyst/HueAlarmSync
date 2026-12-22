@@ -11,17 +11,21 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -32,7 +36,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -52,11 +55,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,7 +97,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HueAlarmScreen(refreshTick: Int) {
     val context = LocalContext.current
@@ -135,6 +140,18 @@ private fun HueAlarmScreen(refreshTick: Int) {
     val dateTimeFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a") }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a") }
     val zone = remember { ZoneId.systemDefault() }
+
+    val dayLabels = remember {
+        listOf(
+            DayOfWeek.MONDAY to "Mo",
+            DayOfWeek.TUESDAY to "Tu",
+            DayOfWeek.WEDNESDAY to "We",
+            DayOfWeek.THURSDAY to "Th",
+            DayOfWeek.FRIDAY to "Fr",
+            DayOfWeek.SATURDAY to "Sa",
+            DayOfWeek.SUNDAY to "Su"
+        )
+    }
 
     fun refreshSystemState() {
         nextAlarmMs = AlarmScheduler.getNextSystemAlarmTimeMs(context)
@@ -241,8 +258,10 @@ private fun HueAlarmScreen(refreshTick: Int) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
@@ -251,129 +270,35 @@ private fun HueAlarmScreen(refreshTick: Int) {
             fontWeight = FontWeight.SemiBold
         )
 
-        // Master Enable + Sync Now Card
+        // 1. Enable Sunrise Sync Toggle
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Enable Sunrise Sync", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = if (syncEnabled) "Active" else "Paused",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = syncEnabled,
-                        onCheckedChange = { enabled ->
-                            syncEnabled = enabled
-                            prefs.syncEnabled = enabled
-                            applyTimingAndReschedule("Toggle")
-                        }
-                    )
-                }
-
-                Button(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { applyTimingAndReschedule("Manual sync") }
-                ) {
-                    Text("Sync Now")
-                }
-            }
-        }
-
-        // Tracked Alarm Info Box
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.secondaryContainer
-            )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("Tracked Alarm Info", style = MaterialTheme.typography.titleMedium)
-
-                val alarmTime = nextAlarmMs
-                if (alarmTime == null) {
-                    Text("Next alarm: None scheduled", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    val alarmZoned = Instant.ofEpochMilli(alarmTime).atZone(zone)
-                    val alarmText = alarmZoned.format(dateTimeFormatter)
-                    val dayName = alarmZoned.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
-                    val isActiveDay = alarmZoned.dayOfWeek.value in activeDays
-                    val offsetMin = prefs.startOffsetMinutes
-                    val triggerMs = alarmTime - offsetMin * 60_000L
-                    val triggerText = Instant.ofEpochMilli(triggerMs).atZone(zone).format(dateTimeFormatter)
-
-                    Text("Next alarm: $alarmText", style = MaterialTheme.typography.bodyLarge)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Enable Sunrise Sync", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = if (isActiveDay) {
-                            "Day check: Active ($dayName)"
-                        } else {
-                            "Day check: Skipped ($dayName is unchecked)"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isActiveDay) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        }
-                    )
-                    Text(
-                        text = when {
-                            !isActiveDay -> "Trigger time: Skipped"
-                            triggerMs <= System.currentTimeMillis() -> "Trigger time: Immediate (< $offsetMin min away)"
-                            else -> "Trigger time: $triggerText (−$offsetMin min)"
-                        },
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-
-                Text(
-                    text = "Sequence: $selectedSceneName (${prefs.durationMinutes} min)",
-                    style = MaterialTheme.typography.bodySmall
-                )
-
-                val syncTimeText = if (lastSyncTs > 0L) {
-                    Instant.ofEpochMilli(lastSyncTs).atZone(zone).format(dateTimeFormatter)
-                } else {
-                    "Never"
-                }
-                Text(
-                    text = "Last sync: $syncTimeText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Status: $lastStatus",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                if (prefs.hasTriggeredToday()) {
-                    Text(
-                        text = "Already triggered for today's first alarm.",
+                        text = if (syncEnabled) "Active" else "Paused",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Switch(
+                    checked = syncEnabled,
+                    onCheckedChange = { enabled ->
+                        syncEnabled = enabled
+                        prefs.syncEnabled = enabled
+                        applyTimingAndReschedule("Toggle")
+                    }
+                )
             }
         }
 
-        // Trigger Methods & Active Days Card
+        // 2. Sync Triggers & Active Days (single horizontal row)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -444,31 +369,60 @@ private fun HueAlarmScreen(refreshTick: Int) {
                 }
 
                 Text("Active Days (defaults to Mon–Fri)", style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    DayOfWeek.entries.forEach { day ->
+                    dayLabels.forEach { (day, shortLabel) ->
                         val isSelected = day.value in activeDays
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = {
-                                val updated = activeDays.toMutableSet()
-                                if (isSelected) updated.remove(day.value) else updated.add(day.value)
-                                activeDays = updated
-                                prefs.activeDays = updated
-                                applyTimingAndReschedule("Active days")
+                        val shape = RoundedCornerShape(10.dp)
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(shape)
+                                .clickable {
+                                    val updated = activeDays.toMutableSet()
+                                    if (isSelected) updated.remove(day.value) else updated.add(day.value)
+                                    activeDays = updated
+                                    prefs.activeDays = updated
+                                    applyTimingAndReschedule("Active days")
+                                },
+                            shape = shape,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface
                             },
-                            label = {
-                                Text(day.getDisplayName(TextStyle.SHORT, Locale.getDefault()))
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = shortLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }
         }
 
-        // Sequence Timing Card
+        // 3. Sequence Timing Card
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -492,7 +446,7 @@ private fun HueAlarmScreen(refreshTick: Int) {
                                 applyTimingAndReschedule("Offset updated")
                             }
                         },
-                        label = { Text("Start before alarm (min)") },
+                        label = { Text("Offset (min)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
@@ -516,19 +470,20 @@ private fun HueAlarmScreen(refreshTick: Int) {
                 }
 
                 val peakDelta = prefs.durationMinutes - prefs.startOffsetMinutes
+                val peakSummary = when {
+                    peakDelta > 0 -> "reaches full brightness $peakDelta min after alarm rings."
+                    peakDelta == 0 -> "reaches full brightness right when the alarm rings."
+                    else -> "reaches full brightness ${-peakDelta} min before the alarm rings."
+                }
                 Text(
-                    text = when {
-                        peakDelta > 0 -> "Reaches full brightness $peakDelta min after alarm rings."
-                        peakDelta == 0 -> "Reaches full brightness right when the alarm rings."
-                        else -> "Reaches full brightness ${-peakDelta} min before the alarm rings."
-                    },
+                    text = "Starts ${prefs.startOffsetMinutes} min before alarm and $peakSummary",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Hue Bridge Pro Pairing, Cert Pin, Room & Scene Card
+        // 4. Hue Bridge Pro Pairing, Cert Pin, Room, Scene & Test Sunrise Card
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -544,7 +499,7 @@ private fun HueAlarmScreen(refreshTick: Int) {
                         bridgeIp = it
                         prefs.bridgeIp = it
                     },
-                    label = { Text("Bridge IP (e.g. 192.168.1.50)") },
+                    label = { Text("Bridge IP (e.g. 10.0.0.72)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -730,7 +685,7 @@ private fun HueAlarmScreen(refreshTick: Int) {
             }
         }
 
-        // Permissions & Conditional Battery Optimization Card
+        // 5. Reliability Settings Card (Conditional Battery Optimization)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -760,7 +715,6 @@ private fun HueAlarmScreen(refreshTick: Int) {
                     )
                 }
 
-                // Battery optimization is only required when live alarm-change sync is active.
                 if (liveAlarmSyncEnabled) {
                     if (!ignoringBatteryOpt) {
                         Text(
@@ -786,7 +740,97 @@ private fun HueAlarmScreen(refreshTick: Int) {
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        // 6. Sync Now Button (below settings, above Tracked Alarm Info)
+        Button(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { applyTimingAndReschedule("Manual sync") }
+        ) {
+            Text("Sync Now")
+        }
+
+        // 7. Tracked Alarm Info Box (bottom)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Tracked Alarm Info", style = MaterialTheme.typography.titleMedium)
+
+                val alarmTime = nextAlarmMs
+                if (alarmTime == null) {
+                    Text("Next alarm: None scheduled", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    val alarmZoned = Instant.ofEpochMilli(alarmTime).atZone(zone)
+                    val alarmText = alarmZoned.format(dateTimeFormatter)
+                    val dayName = alarmZoned.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+                    val isActiveDay = alarmZoned.dayOfWeek.value in activeDays
+                    val offsetMin = prefs.startOffsetMinutes
+                    val triggerMs = alarmTime - offsetMin * 60_000L
+                    val triggerText = Instant.ofEpochMilli(triggerMs).atZone(zone).format(dateTimeFormatter)
+
+                    Text("Next alarm: $alarmText", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = if (isActiveDay) {
+                            "Day check: Active ($dayName)"
+                        } else {
+                            "Day check: Skipped ($dayName is unchecked)"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isActiveDay) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                    Text(
+                        text = when {
+                            !isActiveDay -> "Trigger time: Skipped"
+                            triggerMs <= System.currentTimeMillis() -> "Trigger time: Immediate (< $offsetMin min away)"
+                            else -> "Trigger time: $triggerText (−$offsetMin min)"
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                Text(
+                    text = "Sequence: $selectedSceneName (${prefs.durationMinutes} min)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                val syncTimeText = if (lastSyncTs > 0L) {
+                    Instant.ofEpochMilli(lastSyncTs).atZone(zone).format(dateTimeFormatter)
+                } else {
+                    "Never"
+                }
+                Text(
+                    text = "Last sync: $syncTimeText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Status: $lastStatus",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (prefs.hasTriggeredToday()) {
+                    Text(
+                        text = "Already triggered for today's first alarm.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 

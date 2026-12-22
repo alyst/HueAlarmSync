@@ -58,7 +58,7 @@ object AlarmScheduler {
         if (!prefs.syncEnabled) {
             cancelSunriseAlarm(context)
             cancelDailyRecheck(context)
-            prefs.lastStatus = "$source: Sync disabled"
+            prefs.lastStatus = "Sync disabled"
             return
         }
 
