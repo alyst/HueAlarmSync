@@ -26,12 +26,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +48,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -47,7 +57,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -66,8 +75,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -147,7 +157,9 @@ private fun HueAlarmScreen(refreshTick: Int) {
     var selectedSceneName by remember { mutableStateOf(prefs.selectedSceneName) }
     var sceneMenuExpanded by remember { mutableStateOf(false) }
 
+    var showBridgeConfig by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
+    var pairingFeedback by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
 
     var nextAlarmMs by remember { mutableStateOf<Long?>(null) }
@@ -254,11 +266,14 @@ private fun HueAlarmScreen(refreshTick: Int) {
                     if (selectedGroupId.isNotBlank()) {
                         loadScenes(selectedGroupId, autoSelectDefault = true)
                     } else {
-                        feedback = "Loaded ${result.data.size} rooms/zones from bridge."
+                        val msg = "Loaded ${result.data.size} rooms/zones from bridge."
+                        feedback = msg
+                        pairingFeedback = msg
                     }
                 }
                 is HueResult.Error -> {
                     feedback = result.message
+                    pairingFeedback = result.message
                 }
             }
             refreshSystemState()
@@ -272,6 +287,60 @@ private fun HueAlarmScreen(refreshTick: Int) {
         }
     }
 
+    if (showBridgeConfig) {
+        BridgeConfigScreen(
+            bridgeIp = bridgeIp,
+            pinnedCertSha256 = pinnedCertSha256,
+            isPaired = isPaired,
+            isBusy = isBusy,
+            feedback = pairingFeedback,
+            onBridgeIpChange = {
+                bridgeIp = it
+                prefs.bridgeIp = it
+            },
+            onPairClick = {
+                prefs.bridgeIp = bridgeIp
+                scope.launch {
+                    isBusy = true
+                    pairingFeedback = "Pairing via HTTPS & pinning bridge certificate…"
+                    val result = withContext(Dispatchers.IO) {
+                        HueClient.pair(prefs.bridgeIp)
+                    }
+                    isBusy = false
+                    when (result) {
+                        is HueResult.Success -> {
+                            prefs.bridgeAppKey = result.data.appKey
+                            prefs.bridgeCertSha256 = result.data.certSha256
+                            pinnedCertSha256 = result.data.certSha256
+                            isPaired = true
+                            pairingFeedback = "Paired & certificate pinned! Loading rooms and scenes…"
+                            loadRoomsAndScenes()
+                        }
+                        is HueResult.Error -> {
+                            pairingFeedback = result.message
+                        }
+                    }
+                }
+            },
+            onLoadRoomsClick = { loadRoomsAndScenes() },
+            onResetPinClick = {
+                prefs.clearPairing()
+                isPaired = false
+                pinnedCertSha256 = ""
+                groups = emptyList()
+                selectedGroupId = ""
+                selectedGroupName = ""
+                scenes = listOf(HueClient.builtInSunriseOption())
+                selectedSceneId = HueClient.BUILTIN_SUNRISE_ID
+                selectedSceneName = HueClient.BUILTIN_SUNRISE_NAME
+                pairingFeedback = "Pin & pairing cleared. Press link button on bridge and tap Pair."
+                applyTimingAndReschedule("Reset pin")
+            },
+            onBack = { showBridgeConfig = false }
+        )
+        return
+    }
+
     val isDailyOnly = dailySyncEnabled && !liveAlarmSyncEnabled
 
     Column(
@@ -281,54 +350,167 @@ private fun HueAlarmScreen(refreshTick: Int) {
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_hue_alarm_logo),
-                contentDescription = "HueAlarmSync logo",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .width(56.dp)
-                    .height(38.dp)
-            )
-            Text(
-                text = "HueAlarmSync",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        // 1. Enable Sunrise Sync Toggle
-        Card(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Enable Sunrise Sync", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_hue_alarm_logo),
+                        contentDescription = "HueAlarmSync logo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .width(56.dp)
+                            .height(38.dp)
+                    )
                     Text(
-                        text = if (syncEnabled) "Active" else "Paused",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "HueAlarmSync",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
-                Switch(
-                    checked = syncEnabled,
-                    onCheckedChange = { enabled ->
-                        syncEnabled = enabled
-                        prefs.syncEnabled = enabled
-                        applyTimingAndReschedule("Toggle")
-                    }
-                )
+
+                IconButton(
+                    onClick = { showBridgeConfig = true },
+                    modifier = Modifier.testTag("bridge_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = stringResource(R.string.bridge_settings_cd),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
-        }
+
+            // 0. Bridge Status Band (before Enable Sunrise Sync)
+            if (!isPaired) {
+                Surface(
+                    onClick = { showBridgeConfig = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pair_with_bridge_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Link,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.pair_with_bridge),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = stringResource(R.string.pair_with_bridge_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = { showBridgeConfig = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bridge_connected_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.bridge_connected_format, bridgeIp),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = stringResource(R.string.bridge_connected_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
+            // 1. Enable Sunrise Sync Toggle
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Enable Sunrise Sync", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = if (syncEnabled) "Active" else "Paused",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = syncEnabled,
+                        onCheckedChange = { enabled ->
+                            syncEnabled = enabled
+                            prefs.syncEnabled = enabled
+                            applyTimingAndReschedule("Toggle")
+                        },
+                        modifier = Modifier.testTag("enable_sunrise_sync_switch")
+                    )
+                }
+            }
 
         // 2. Sync Triggers & Active Days (single horizontal row)
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -400,7 +582,10 @@ private fun HueAlarmScreen(refreshTick: Int) {
                     }
                 }
 
-                Text("Active Days (defaults to Mon–Fri)", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = stringResource(R.string.active_days_label),
+                    style = MaterialTheme.typography.labelLarge
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -411,7 +596,7 @@ private fun HueAlarmScreen(refreshTick: Int) {
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(38.dp)
+                                .height(48.dp)
                                 .clip(shape)
                                 .clickable {
                                     val updated = activeDays.toMutableSet()
@@ -515,102 +700,37 @@ private fun HueAlarmScreen(refreshTick: Int) {
             }
         }
 
-        // 4. Hue Bridge Pro Pairing, Cert Pin, Room, Scene & Test Sunrise Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Hue Bridge Pro (HTTPS · CLIP v2)", style = MaterialTheme.typography.titleMedium)
-
-                OutlinedTextField(
-                    value = bridgeIp,
-                    onValueChange = {
-                        bridgeIp = it
-                        prefs.bridgeIp = it
-                    },
-                    label = { Text("Bridge IP (e.g. 10.0.0.72)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // 4. Room, Scene & Test Sunrise Card (shown when bridge is paired)
+        if (isPaired) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Button(
-                        enabled = !isBusy && bridgeIp.isNotBlank(),
-                        onClick = {
-                            prefs.bridgeIp = bridgeIp
-                            scope.launch {
-                                isBusy = true
-                                feedback = "Pairing via HTTPS & pinning bridge certificate…"
-                                val result = withContext(Dispatchers.IO) {
-                                    HueClient.pair(prefs.bridgeIp)
-                                }
-                                isBusy = false
-                                when (result) {
-                                    is HueResult.Success -> {
-                                        prefs.bridgeAppKey = result.data.appKey
-                                        prefs.bridgeCertSha256 = result.data.certSha256
-                                        pinnedCertSha256 = result.data.certSha256
-                                        isPaired = true
-                                        feedback = "Paired & certificate pinned! Loading rooms and scenes…"
-                                        loadRoomsAndScenes()
-                                    }
-                                    is HueResult.Error -> {
-                                        feedback = result.message
-                                    }
-                                }
-                            }
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(if (isPaired) "Re-pair Bridge" else "Pair with Bridge")
-                    }
-
-                    OutlinedButton(
-                        enabled = !isBusy && isPaired,
-                        onClick = { loadRoomsAndScenes() }
-                    ) {
-                        Text("Load Rooms")
-                    }
-                }
-
-                if (pinnedCertSha256.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Pinned TLS Certificate (SHA-256):",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = stringResource(R.string.room_and_scene_title),
+                            style = MaterialTheme.typography.titleMedium
                         )
-                        Text(
-                            text = pinnedCertSha256,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        TextButton(
-                            onClick = {
-                                prefs.clearPairing()
-                                isPaired = false
-                                pinnedCertSha256 = ""
-                                groups = emptyList()
-                                selectedGroupId = ""
-                                selectedGroupName = ""
-                                scenes = listOf(HueClient.builtInSunriseOption())
-                                selectedSceneId = HueClient.BUILTIN_SUNRISE_ID
-                                selectedSceneName = HueClient.BUILTIN_SUNRISE_NAME
-                                feedback = "Pin & pairing cleared. Press link button on bridge and tap Pair."
-                                applyTimingAndReschedule("Reset pin")
-                            }
+                        IconButton(
+                            enabled = !isBusy,
+                            onClick = { loadRoomsAndScenes() },
+                            modifier = Modifier.testTag("refresh_rooms_button")
                         ) {
-                            Text("Re-pair / Reset Pin")
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.refresh_rooms_cd),
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
-                }
 
-                if (isPaired) {
                     ExposedDropdownMenuBox(
                         expanded = roomMenuExpanded,
                         onExpandedChange = { roomMenuExpanded = !roomMenuExpanded }
@@ -689,30 +809,32 @@ private fun HueAlarmScreen(refreshTick: Int) {
                             }
                         }
                     }
-                }
 
-                if (feedback.isNotBlank()) {
-                    Text(
-                        text = feedback,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Button(
-                    enabled = isPaired && selectedGroupId.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        feedback = "Running 10-second test: $selectedSceneName on $selectedGroupName…"
-                        SunriseService.start(
-                            context = context,
-                            durationMs = AlarmScheduler.TEST_DURATION_MS,
-                            markTriggeredToday = false,
-                            isTest = true
+                    if (feedback.isNotBlank()) {
+                        Text(
+                            text = feedback,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                ) {
-                    Text("Test Sunrise (10s)")
+
+                    Button(
+                        enabled = selectedGroupId.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("test_sunrise_button"),
+                        onClick = {
+                            feedback = "Running 10-second test: $selectedSceneName on $selectedGroupName…"
+                            SunriseService.start(
+                                context = context,
+                                durationMs = AlarmScheduler.TEST_DURATION_MS,
+                                markTriggeredToday = false,
+                                isTest = true
+                            )
+                        }
+                    ) {
+                        Text("Test Sunrise (10s)")
+                    }
                 }
             }
         }
@@ -774,7 +896,9 @@ private fun HueAlarmScreen(refreshTick: Int) {
 
         // 6. Sync Now Button (below settings, above Tracked Alarm Info)
         Button(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("sync_now_button"),
             onClick = { applyTimingAndReschedule("Manual sync") }
         ) {
             Text("Sync Now")
@@ -862,7 +986,8 @@ private fun HueAlarmScreen(refreshTick: Int) {
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+        }
     }
 }
 
