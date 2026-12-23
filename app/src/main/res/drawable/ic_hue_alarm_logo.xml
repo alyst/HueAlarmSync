@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="100dp"
+    android:height="68dp"
+    android:viewportWidth="100"
+    android:viewportHeight="68">
+
+    <!-- Sun / clock border rising 66% above horizon with reversed rainbow gradient (Violet -> Red) -->
+    <path
+        android:pathData="M 21.58,61.60 A 30.00,30.00 0 1,1 78.42,61.60"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="butt">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="20.00"
+                android:startY="52.00"
+                android:endX="80.00"
+                android:endY="52.00">
+                <item android:offset="0.000" android:color="#9333EA" />
+                <item android:offset="0.067" android:color="#3B82F6" />
+                <item android:offset="0.250" android:color="#06B6D4" />
+                <item android:offset="0.500" android:color="#22C55E" />
+                <item android:offset="0.750" android:color="#FACC15" />
+                <item android:offset="0.933" android:color="#F97316" />
+                <item android:offset="1.000" android:color="#EF4444" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 7 external hourly sun rays at 9, 10, 11, 12, 1, 2, 3 o'clock (reversed rainbow) -->
+    <path
+        android:pathData="M 13.40,52.00 L 6.50,52.00"
+        android:strokeColor="#9333EA"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M 18.30,33.70 L 12.33,30.25"
+        android:strokeColor="#3B82F6"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M 31.70,20.30 L 28.25,14.33"
+        android:strokeColor="#06B6D4"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M 50.00,15.40 L 50.00,8.50"
+        android:strokeColor="#22C55E"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M 68.30,20.30 L 71.75,14.33"
+        android:strokeColor="#FACC15"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M 81.70,33.70 L 87.67,30.25"
+        android:strokeColor="#F97316"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M 86.60,52.00 L 93.50,52.00"
+        android:strokeColor="#EF4444"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
+
+    <!-- Horizon line (Light theme: dark charcoal) -->
+    <path
+        android:pathData="M 9.80,61.60 L 90.20,61.60"
+        android:strokeColor="#1E2230"
+        android:strokeWidth="4.8"
+        android:strokeLineCap="round" />
+
+    <!-- Simplified clock hands (line segments) and center dot (Light theme: dark charcoal) -->
+    <path
+        android:pathData="M 36.20,52.00 L 50.00,52.00 L 67.47,39.30"
+        android:strokeColor="#1E2230"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M 46.20,52.00 a 3.80,3.80 0 1,0 7.60,0 a 3.80,3.80 0 1,0 -7.60,0 Z"
+        android:fillColor="#1E2230" />
+</vector>

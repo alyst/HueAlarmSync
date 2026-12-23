@@ -1,0 +1,6 @@
+{
+  "name": "HueAlarmSync",
+  "description": "Syncs Philips Hue Bridge Pro sunrise sequences with Android system Clock alarms via CLIP v2 HTTPS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
