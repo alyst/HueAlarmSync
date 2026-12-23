@@ -1,5 +1,7 @@
 package com.huealarmsync.app
 
+import android.app.TimePickerDialog
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,13 +39,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,13 +59,28 @@ fun BridgeConfigScreen(
     isPaired: Boolean,
     isBusy: Boolean,
     feedback: String,
+    liveAlarmSyncEnabled: Boolean,
+    dailySyncEnabled: Boolean,
+    dailySyncHour: Int,
+    dailySyncMinute: Int,
+    exactAlarmGranted: Boolean,
+    ignoringBatteryOpt: Boolean,
     onBridgeIpChange: (String) -> Unit,
     onPairClick: () -> Unit,
     onLoadRoomsClick: () -> Unit,
     onResetPinClick: () -> Unit,
+    onLiveAlarmSyncChange: (Boolean) -> Unit,
+    onDailySyncChange: (Boolean) -> Unit,
+    onDailySyncTimeChange: (Int, Int) -> Unit,
+    onAllowExactAlarmsClick: () -> Unit,
+    onDisableBatteryOptClick: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a") }
+    val isDailyOnly = dailySyncEnabled && !liveAlarmSyncEnabled
 
     Scaffold(
         topBar = {
@@ -266,6 +288,145 @@ fun BridgeConfigScreen(
                         }
                     }
                 }
+
+                // Sync Triggers Card
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sync_triggers_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = liveAlarmSyncEnabled,
+                                onCheckedChange = onLiveAlarmSyncChange,
+                                modifier = Modifier.testTag("live_alarm_sync_checkbox")
+                            )
+                            Text(
+                                text = "Live alarm-change sync (NEXT_ALARM_CLOCK_CHANGED)",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = dailySyncEnabled,
+                                    onCheckedChange = onDailySyncChange,
+                                    modifier = Modifier.testTag("daily_sync_checkbox")
+                                )
+                                Text(
+                                    text = "Daily scheduled sync",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+
+                            OutlinedButton(
+                                enabled = dailySyncEnabled,
+                                modifier = Modifier.testTag("daily_sync_time_button"),
+                                onClick = {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hour, minute ->
+                                            onDailySyncTimeChange(hour, minute)
+                                        },
+                                        dailySyncHour,
+                                        dailySyncMinute,
+                                        false
+                                    ).show()
+                                }
+                            ) {
+                                Text(LocalTime.of(dailySyncHour, dailySyncMinute).format(timeFormatter))
+                            }
+                        }
+                    }
+                }
+
+                // Reliability & Permissions Status Card
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reliability_settings_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        if (!exactAlarmGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Text(
+                                text = "Exact alarm permission is disabled. Sunrise timing will not trigger reliably until granted.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedButton(
+                                onClick = onAllowExactAlarmsClick,
+                                modifier = Modifier.testTag("config_allow_exact_alarms_button")
+                            ) {
+                                Text("Allow Exact Alarms")
+                            }
+                        } else {
+                            Text(
+                                text = "Exact alarms: Allowed",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        if (liveAlarmSyncEnabled) {
+                            if (!ignoringBatteryOpt) {
+                                Text(
+                                    text = "Battery optimization is active. Set HueAlarmSync to Unrestricted (and add it to \"Never sleeping apps\" on Samsung phones) so live alarm-change sync stays responsive.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                OutlinedButton(
+                                    onClick = onDisableBatteryOptClick,
+                                    modifier = Modifier.testTag("config_disable_battery_opt_button")
+                                ) {
+                                    Text("Disable Battery Optimization")
+                                }
+                            } else {
+                                Text(
+                                    text = "Battery optimization: Unrestricted",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        } else if (isDailyOnly) {
+                            Text(
+                                text = "Daily-sync-only mode active: Unrestricted battery optimization is not required.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }

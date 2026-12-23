@@ -1,8 +1,8 @@
 <resources>
     <string name="app_name">HueAlarmSync</string>
     <string name="active_days_label">Active Days</string>
-    <string name="bridge_config_title">Bridge Configuration</string>
-    <string name="bridge_settings_cd">Bridge configuration</string>
+    <string name="bridge_config_title">Configuration</string>
+    <string name="bridge_settings_cd">Configuration</string>
     <string name="navigate_back_cd">Back</string>
     <string name="pair_with_bridge">Pair with Bridge</string>
     <string name="pair_with_bridge_subtitle">Set Bridge IP and link your Hue Bridge Pro</string>
@@ -10,4 +10,7 @@
     <string name="bridge_connected_subtitle">Tap to manage Bridge IP or pairing</string>
     <string name="room_and_scene_title">Room &amp; Sequence</string>
     <string name="refresh_rooms_cd">Refresh rooms and scenes</string>
+    <string name="sync_triggers_title">Sync Triggers</string>
+    <string name="permissions_needed_title">Permissions Needed</string>
+    <string name="reliability_settings_title">Reliability &amp; Permissions</string>
 </resources>
