@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.huealarmsync.vnbqrx"
     minSdk = 26
     targetSdk = 37
-    versionCode = 2
-    versionName = "2.0.0"
+    versionCode = 5
+    versionName = "5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

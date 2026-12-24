@@ -4,37 +4,26 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import java.time.Instant
-import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+
+data class ComputedAutomationWindow(
+    val alarmTime: ZonedDateTime,
+    val startTime: ZonedDateTime,
+    val targetEndTime: ZonedDateTime
+)
 
 object AlarmScheduler {
 
     const val ACTION_DAILY_RECHECK = "com.huealarmsync.app.ACTION_DAILY_RECHECK"
-    const val ACTION_TRIGGER_SUNRISE = "com.huealarmsync.app.ACTION_TRIGGER_SUNRISE"
-
-    const val EXTRA_DURATION_MS = "extra_duration_ms"
-    const val EXTRA_MARK_TRIGGERED_TODAY = "extra_mark_triggered_today"
-    const val EXTRA_IS_TEST = "extra_is_test"
-
-    const val TEST_DURATION_MS = 10_000L // 10 seconds
-
-    private const val REQ_CODE_SUNRISE = 1001
     private const val REQ_CODE_DAILY_RECHECK = 1002
 
-    fun canScheduleExactAlarms(context: Context): Boolean {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            am.canScheduleExactAlarms()
-        } else {
-            true
-        }
-    }
+    private val shortTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
     /** Returns the epoch millis of the next system Clock alarm, or null if none is set. */
     fun getNextSystemAlarmTimeMs(context: Context): Long? {
@@ -42,120 +31,137 @@ object AlarmScheduler {
         return am.nextAlarmClock?.triggerTime
     }
 
-    fun minutesToMs(minutes: Int): Long {
-        return minutes.coerceIn(1, Prefs.MAX_DURATION_MINUTES).toLong() * 60_000L
+    /**
+     * Computes the automation start time and Hue target end time (`when.time_point`)
+     * from a phone alarm epoch timestamp, start offset before alarm, and fade duration.
+     */
+    fun computeWindow(
+        alarmTimeMs: Long,
+        startOffsetMinutes: Int,
+        fadeDurationMinutes: Int,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): ComputedAutomationWindow {
+        val alarmZoned = Instant.ofEpochMilli(alarmTimeMs).atZone(zone)
+        val startZoned = alarmZoned.minusMinutes(startOffsetMinutes.coerceAtLeast(0).toLong())
+        val targetEndZoned = startZoned.plusMinutes(fadeDurationMinutes.coerceAtLeast(0).toLong())
+        return ComputedAutomationWindow(
+            alarmTime = alarmZoned,
+            startTime = startZoned,
+            targetEndTime = targetEndZoned
+        )
     }
 
     /**
-     * Re-evaluates the next system alarm, checks active days and trigger rules,
-     * and schedules (or cancels) the sunrise trigger and daily re-check alarm.
+     * Updates the daily scheduled sync alarm using standard inexact `setAndAllowWhileIdle`
+     * (no SCHEDULE_EXACT_ALARM permission required since the bridge executes the automation itself).
      */
-    fun rescheduleAll(context: Context, source: String = "Auto") {
+    fun updateDailySchedule(context: Context) {
         val prefs = Prefs(context)
-        val nowMs = System.currentTimeMillis()
-        prefs.lastSyncTimestampMs = nowMs
-
-        if (!prefs.syncEnabled) {
-            cancelSunriseAlarm(context)
-            cancelDailyRecheck(context)
-            prefs.lastStatus = "Sync disabled"
-            return
-        }
-
-        if (prefs.dailySyncEnabled) {
+        if (prefs.syncEnabled && prefs.dailySyncEnabled) {
             scheduleDailyRecheck(context, prefs.dailySyncHour, prefs.dailySyncMinute)
         } else {
             cancelDailyRecheck(context)
         }
+    }
 
-        if (!prefs.isPaired || prefs.selectedGroupId.isBlank()) {
-            cancelSunriseAlarm(context)
-            prefs.lastStatus = "$source: Finish pairing and room selection"
-            return
+    /**
+     * Reads the phone's next Clock alarm and updates ONLY the selected Hue Bridge automation's
+     * target time (`when.time_point`) via CLIP v2 HTTPS. Must be called off the main thread.
+     */
+    fun syncAlarmTimeToBridge(
+        context: Context,
+        source: String = "Auto",
+        requireSyncEnabled: Boolean = true
+    ): HueResult<String> {
+        val prefs = Prefs(context)
+        prefs.lastSyncTimestampMs = System.currentTimeMillis()
+        updateDailySchedule(context)
+
+        if (requireSyncEnabled && !prefs.syncEnabled) {
+            val msg = "Sync disabled"
+            prefs.lastStatus = msg
+            return HueResult.Error(msg)
+        }
+
+        if (!prefs.isPaired) {
+            val msg = "$source: Hue Bridge is not paired"
+            prefs.lastStatus = msg
+            return HueResult.Error(msg)
+        }
+
+        val automationId = prefs.selectedAutomationId
+        if (automationId.isBlank()) {
+            val msg = "$source: Select or create a bridge automation first"
+            prefs.lastStatus = msg
+            return HueResult.Error(msg)
         }
 
         val nextAlarmMs = getNextSystemAlarmTimeMs(context)
         if (nextAlarmMs == null) {
-            cancelSunriseAlarm(context)
-            prefs.lastStatus = "$source: No system alarm set"
-            return
+            val msg = "$source: No system alarm set"
+            prefs.lastStatus = msg
+            return HueResult.Error(msg)
         }
 
-        val zone = ZoneId.systemDefault()
-        val alarmZoned = Instant.ofEpochMilli(nextAlarmMs).atZone(zone)
-        val alarmDate = alarmZoned.toLocalDate()
-        val alarmDay = alarmZoned.dayOfWeek
-        val today = LocalDate.now(zone)
-
-        if (!prefs.isDayActive(alarmDay)) {
-            cancelSunriseAlarm(context)
-            val dayName = alarmDay.getDisplayName(TextStyle.FULL, Locale.getDefault())
-            prefs.lastStatus = "$source: Skipped ($dayName is unchecked)"
-            return
-        }
-
-        if (alarmDate == today && prefs.hasTriggeredToday()) {
-            cancelSunriseAlarm(context)
-            prefs.lastStatus = "$source: Already ran for today's first alarm"
-            return
-        }
-
-        if (!canScheduleExactAlarms(context)) {
-            cancelSunriseAlarm(context)
-            prefs.lastStatus = "$source: Exact alarm permission required"
-            return
-        }
-
-        val offsetMs = prefs.startOffsetMinutes * 60_000L
-        val sunriseStartMs = nextAlarmMs - offsetMs
-
-        if (sunriseStartMs <= nowMs) {
-            // Guard: alarm is closer than the configured start offset.
-            // Start immediately using remaining time + (duration - offset) tail.
-            val remainingMs = (nextAlarmMs - nowMs).coerceAtLeast(0L)
-            val tailMinutes = (prefs.durationMinutes - prefs.startOffsetMinutes).coerceAtLeast(0)
-            val totalDurationMs = (remainingMs + tailMinutes * 60_000L).coerceAtLeast(TEST_DURATION_MS)
-            val totalSeconds = totalDurationMs / 1000L
-
-            cancelSunriseAlarm(context)
-            prefs.lastStatus = "$source: Alarm <${prefs.startOffsetMinutes}m away — starting ${totalSeconds}s sequence now"
-            SunriseService.start(
-                context = context,
-                durationMs = totalDurationMs,
-                markTriggeredToday = true,
-                isTest = false
-            )
-            return
-        }
-
-        val durationMs = minutesToMs(prefs.durationMinutes)
-        scheduleExactSunrise(context, sunriseStartMs, durationMs)
-        prefs.lastStatus = "$source: Scheduled ${prefs.startOffsetMinutes} min before alarm (${prefs.durationMinutes} min duration)"
-    }
-
-    private fun scheduleExactSunrise(
-        context: Context,
-        triggerAtMs: Long,
-        durationMs: Long
-    ) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(context, AlarmReceiver::class.java).apply {
-            action = ACTION_TRIGGER_SUNRISE
-            putExtra(EXTRA_DURATION_MS, durationMs)
-            putExtra(EXTRA_MARK_TRIGGERED_TODAY, true)
-            putExtra(EXTRA_IS_TEST, false)
-        }
-        val pi = PendingIntent.getBroadcast(
-            context,
-            REQ_CODE_SUNRISE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        // Fetch the live automation from the bridge so we preserve any edits made in the Hue app.
+        val automationResult = HueClient.fetchAutomationById(
+            bridgeIp = prefs.bridgeIp,
+            appKey = prefs.bridgeAppKey,
+            pinnedCertSha256 = prefs.bridgeCertSha256,
+            automationId = automationId
         )
 
-        try {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
-        } catch (_: SecurityException) {
-            Prefs(context).lastStatus = "Exact alarm permission denied"
+        val automation = when (automationResult) {
+            is HueResult.Success -> automationResult.data
+            is HueResult.Error -> {
+                val msg = "$source: ${automationResult.message}"
+                prefs.lastStatus = msg
+                return HueResult.Error(msg)
+            }
+        }
+
+        prefs.selectedAutomationName = automation.name
+        prefs.cachedFadeDurationMinutes = automation.fadeDurationMinutes
+
+        val window = computeWindow(
+            alarmTimeMs = nextAlarmMs,
+            startOffsetMinutes = prefs.startOffsetMinutes,
+            fadeDurationMinutes = automation.fadeDurationMinutes
+        )
+
+        if (window.alarmTime.dayOfWeek.value !in automation.recurrenceDays) {
+            val dayName = window.alarmTime.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+            val msg = "$source: Skipped ($dayName is not enabled in '${automation.name}')"
+            prefs.lastStatus = msg
+            return HueResult.Success(msg)
+        }
+
+        val targetHour = window.targetEndTime.hour
+        val targetMinute = window.targetEndTime.minute
+
+        val putResult = HueClient.updateAutomationTimeOnly(
+            bridgeIp = prefs.bridgeIp,
+            appKey = prefs.bridgeAppKey,
+            pinnedCertSha256 = prefs.bridgeCertSha256,
+            existing = automation,
+            targetHour = targetHour,
+            targetMinute = targetMinute
+        )
+
+        return when (putResult) {
+            is HueResult.Success -> {
+                val endStr = window.targetEndTime.format(shortTimeFormatter)
+                val startStr = window.startTime.format(shortTimeFormatter)
+                prefs.lastSyncedBridgeTime = endStr
+                val msg = "$source: Updated '${automation.name}' to $endStr (starts at $startStr)"
+                prefs.lastStatus = msg
+                HueResult.Success(msg)
+            }
+            is HueResult.Error -> {
+                val msg = "$source: ${putResult.message}"
+                prefs.lastStatus = msg
+                HueResult.Error(msg)
+            }
         }
     }
 
@@ -178,44 +184,11 @@ object AlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        if (canScheduleExactAlarms(context)) {
-            try {
-                am.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    nextSync.toInstant().toEpochMilli(),
-                    pi
-                )
-            } catch (_: SecurityException) {
-                am.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    nextSync.toInstant().toEpochMilli(),
-                    pi
-                )
-            }
-        } else {
-            am.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                nextSync.toInstant().toEpochMilli(),
-                pi
-            )
-        }
-    }
-
-    fun cancelSunriseAlarm(context: Context) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(context, AlarmReceiver::class.java).apply {
-            action = ACTION_TRIGGER_SUNRISE
-        }
-        val pi = PendingIntent.getBroadcast(
-            context,
-            REQ_CODE_SUNRISE,
-            intent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        am.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            nextSync.toInstant().toEpochMilli(),
+            pi
         )
-        if (pi != null) {
-            am.cancel(pi)
-            pi.cancel()
-        }
     }
 
     private fun cancelDailyRecheck(context: Context) {

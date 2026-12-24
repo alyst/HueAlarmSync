@@ -1,7 +1,6 @@
 package com.huealarmsync.app
 
 import android.app.TimePickerDialog
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,21 +15,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -39,7 +44,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -55,32 +64,54 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun BridgeConfigScreen(
     bridgeIp: String,
+    bridgeName: String,
     pinnedCertSha256: String,
     isPaired: Boolean,
     isBusy: Boolean,
+    isDiscovering: Boolean,
+    localNetworkGranted: Boolean,
+    discoveredBridges: List<DiscoveredBridge>,
     feedback: String,
     liveAlarmSyncEnabled: Boolean,
     dailySyncEnabled: Boolean,
     dailySyncHour: Int,
     dailySyncMinute: Int,
-    exactAlarmGranted: Boolean,
-    ignoringBatteryOpt: Boolean,
     onBridgeIpChange: (String) -> Unit,
+    onRequestLocalNetworkPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onDiscoverClick: () -> Unit,
+    onSelectDiscoveredBridge: (DiscoveredBridge) -> Unit,
     onPairClick: () -> Unit,
-    onLoadRoomsClick: () -> Unit,
+    onReloadBridgeDataClick: () -> Unit,
     onResetPinClick: () -> Unit,
     onLiveAlarmSyncChange: (Boolean) -> Unit,
     onDailySyncChange: (Boolean) -> Unit,
     onDailySyncTimeChange: (Int, Int) -> Unit,
-    onAllowExactAlarmsClick: () -> Unit,
-    onDisableBatteryOptClick: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
     val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a") }
-    val isDailyOnly = dailySyncEnabled && !liveAlarmSyncEnabled
+    var bridgeMenuExpanded by remember { mutableStateOf(false) }
+
+    // Open combo dropdown automatically only if Discover just returned multiple bridges
+    LaunchedEffect(discoveredBridges) {
+        if (discoveredBridges.size > 1) {
+            bridgeMenuExpanded = true
+        }
+    }
+
+    val matchedDiscovered = remember(discoveredBridges, bridgeIp) {
+        discoveredBridges.firstOrNull { it.ip == bridgeIp.trim() }
+    }
+    val noBridgeText = stringResource(R.string.no_bridge_hint)
+    val bridgeHintText = when {
+        matchedDiscovered != null -> "${matchedDiscovered.name} · ${matchedDiscovered.source}"
+        isPaired && bridgeName.isNotBlank() -> bridgeName
+        isPaired -> "Hue Bridge"
+        else -> noBridgeText
+    }
 
     Scaffold(
         topBar = {
@@ -120,6 +151,14 @@ fun BridgeConfigScreen(
                     .widthIn(max = 600.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Missing Local Network permission banner at TOP (Android 17+)
+                if (!localNetworkGranted) {
+                    LocalNetworkPermissionBanner(
+                        onAllowClick = onRequestLocalNetworkPermission,
+                        onOpenSettingsClick = onOpenAppSettings
+                    )
+                }
+
                 // Connection status summary banner
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -165,7 +204,7 @@ fun BridgeConfigScreen(
                                 text = if (isPaired) {
                                     "HTTPS · CLIP v2 with pinned TLS certificate"
                                 } else {
-                                    "Enter your Hue Bridge Pro local IP and press its link button before pairing."
+                                    "Tap Discover or enter your bridge IP, then press its physical link button before pairing."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -174,11 +213,11 @@ fun BridgeConfigScreen(
                     }
                 }
 
-                // Bridge IP & Pairing Card
+                // Bridge IP Combo & Pairing Card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        containerColor = MaterialTheme.colorScheme.surface
                     )
                 ) {
                     Column(
@@ -188,59 +227,143 @@ fun BridgeConfigScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Hue Bridge Pro (HTTPS · CLIP v2)",
+                            text = "Hue Bridge (HTTPS · CLIP v2)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
 
-                        OutlinedTextField(
-                            value = bridgeIp,
-                            onValueChange = onBridgeIpChange,
-                            label = { Text("Bridge IP (e.g. 10.0.0.72)") },
-                            singleLine = true,
+                        ExposedDropdownMenuBox(
+                            expanded = bridgeMenuExpanded && discoveredBridges.size > 1,
+                            onExpandedChange = {
+                                if (discoveredBridges.size > 1) {
+                                    bridgeMenuExpanded = !bridgeMenuExpanded
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = bridgeIp,
+                                onValueChange = onBridgeIpChange,
+                                label = { Text("Bridge IP") },
+                                placeholder = { Text(noBridgeText) },
+                                supportingText = {
+                                    Text(
+                                        text = bridgeHintText,
+                                        color = if (matchedDiscovered != null || isPaired) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                },
+                                singleLine = true,
+                                trailingIcon = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(end = 4.dp)
+                                    ) {
+                                        if (discoveredBridges.size > 1) {
+                                            IconButton(
+                                                onClick = { bridgeMenuExpanded = !bridgeMenuExpanded },
+                                                modifier = Modifier.testTag("bridge_dropdown_toggle")
+                                            ) {
+                                                ExposedDropdownMenuDefaults.TrailingIcon(
+                                                    expanded = bridgeMenuExpanded
+                                                )
+                                            }
+                                        }
+                                        TextButton(
+                                            enabled = !isDiscovering && !isBusy,
+                                            onClick = onDiscoverClick,
+                                            modifier = Modifier.testTag("discover_bridge_button")
+                                        ) {
+                                            if (isDiscovering) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = stringResource(R.string.discover_button),
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryEditable)
+                                    .fillMaxWidth()
+                                    .testTag("bridge_ip_input")
+                            )
+
+                            ExposedDropdownMenu(
+                                expanded = bridgeMenuExpanded && discoveredBridges.size > 1,
+                                onDismissRequest = { bridgeMenuExpanded = false }
+                            ) {
+                                discoveredBridges.forEach { bridge ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = bridge.ip,
+                                                    fontWeight = if (bridge.ip == bridgeIp.trim()) {
+                                                        FontWeight.Bold
+                                                    } else {
+                                                        FontWeight.Medium
+                                                    },
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                                Text(
+                                                    text = "${bridge.name} · ${bridge.source}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            bridgeMenuExpanded = false
+                                            onSelectDiscoveredBridge(bridge)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Button(
+                            enabled = !isBusy && !isDiscovering && bridgeIp.isNotBlank(),
+                            onClick = onPairClick,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("bridge_ip_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("pair_with_bridge_button")
                         ) {
-                            Button(
-                                enabled = !isBusy && bridgeIp.isNotBlank(),
-                                onClick = onPairClick,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("pair_with_bridge_button")
-                            ) {
-                                if (isBusy) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Link,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.pair_with_bridge))
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Link,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
                             }
+                            Text(stringResource(R.string.pair_button))
+                        }
 
-                            if (isPaired) {
-                                OutlinedButton(
-                                    enabled = !isBusy,
-                                    onClick = onLoadRoomsClick,
-                                    modifier = Modifier.testTag("load_rooms_button")
-                                ) {
-                                    Text("Load Rooms")
-                                }
+                        if (isPaired) {
+                            OutlinedButton(
+                                enabled = !isBusy && !isDiscovering,
+                                onClick = onReloadBridgeDataClick,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reload_bridge_data_button")
+                            ) {
+                                Text("Reload Automations & Rooms")
                             }
                         }
 
@@ -293,7 +416,7 @@ fun BridgeConfigScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        containerColor = MaterialTheme.colorScheme.surface
                     )
                 ) {
                     Column(
@@ -306,6 +429,12 @@ fun BridgeConfigScreen(
                             text = stringResource(R.string.sync_triggers_title),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
+                        )
+
+                        Text(
+                            text = "The Hue Bridge runs your automation natively. These triggers update the bridge automation's time whenever your phone alarm changes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -361,72 +490,72 @@ fun BridgeConfigScreen(
                     }
                 }
 
-                // Reliability & Permissions Status Card
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.reliability_settings_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-
-                        if (!exactAlarmGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Text(
-                                text = "Exact alarm permission is disabled. Sunrise timing will not trigger reliably until granted.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            OutlinedButton(
-                                onClick = onAllowExactAlarmsClick,
-                                modifier = Modifier.testTag("config_allow_exact_alarms_button")
-                            ) {
-                                Text("Allow Exact Alarms")
-                            }
-                        } else {
-                            Text(
-                                text = "Exact alarms: Allowed",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        if (liveAlarmSyncEnabled) {
-                            if (!ignoringBatteryOpt) {
-                                Text(
-                                    text = "Battery optimization is active. Set HueAlarmSync to Unrestricted (and add it to \"Never sleeping apps\" on Samsung phones) so live alarm-change sync stays responsive.",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                OutlinedButton(
-                                    onClick = onDisableBatteryOptClick,
-                                    modifier = Modifier.testTag("config_disable_battery_opt_button")
-                                ) {
-                                    Text("Disable Battery Optimization")
-                                }
-                            } else {
-                                Text(
-                                    text = "Battery optimization: Unrestricted",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        } else if (isDailyOnly) {
-                            Text(
-                                text = "Daily-sync-only mode active: Unrestricted battery optimization is not required.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun LocalNetworkPermissionBanner(
+    onAllowClick: () -> Unit,
+    onOpenSettingsClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("local_network_permission_banner"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer
+                )
+                Text(
+                    text = stringResource(R.string.local_network_permission_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            Text(
+                text = stringResource(R.string.local_network_permission_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onAllowClick,
+                    modifier = Modifier.testTag("allow_local_network_button")
+                ) {
+                    Text(stringResource(R.string.allow_local_network))
+                }
+                TextButton(
+                    onClick = onOpenSettingsClick,
+                    modifier = Modifier.testTag("open_app_settings_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.open_app_settings),
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
             }
         }
     }
